@@ -21,6 +21,9 @@ export async function createApp(): Promise<NestFastifyApplication> {
   const adapter = new FastifyAdapter({
     trustProxy: true,
     bodyLimit: 1_048_576,
+    // Signed action links are ~250 chars; Fastify's default 100 rejects them
+    // with 414 before the controller can verify the HMAC.
+    routerOptions: { maxParamLength: 512 },
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(
