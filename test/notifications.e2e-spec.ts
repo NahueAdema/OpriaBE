@@ -551,7 +551,8 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
 
     await makeDue(appointment.id, 'appointment_cancelled');
     await processJobs();
-    expect((await messagesTo(guest2Email))[0].subject).toBe(
+    const guestMessages = await messagesTo(guest2Email);
+    expect(guestMessages[guestMessages.length - 1]?.subject).toBe(
       'Tu turno fue cancelado',
     );
 

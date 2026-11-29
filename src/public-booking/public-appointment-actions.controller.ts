@@ -1,4 +1,4 @@
-import { Controller, Get, Post } from '@nestjs/common';
+import { Controller, Get, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import {
   ApiOkResponse,
   ApiOperation,
@@ -42,6 +42,7 @@ export class PublicAppointmentActionsController {
   }
 
   @Post(':token/confirm')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Confirm an appointment from a signed email link' })
   @ApiOkResponse({ schema: responseOpenApi })
   confirm(
@@ -60,6 +61,7 @@ export class PublicAppointmentActionsController {
   }
 
   @Post(':token/cancel')
+  @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel an appointment from a signed email link' })
   @ApiOkResponse({ schema: responseOpenApi })
   cancel(
