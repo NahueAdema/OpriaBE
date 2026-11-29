@@ -1,5 +1,5 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, gt, inArray } from 'drizzle-orm';
 import {
   afterAll,
   beforeAll,
@@ -59,6 +59,7 @@ const guest3Email = `notifications-guest3-${suffix}@opria.test`;
 const customerEmail = `notifications-customer-${suffix}@opria.test`;
 const password = 'super-secret-passphrase';
 const OLD = new Date('2000-01-01T00:00:00.000Z');
+const FAR_FUTURE = new Date('2100-01-01T00:00:00.000Z');
 
 interface AuthResult {
   accessToken: string;
@@ -103,6 +104,8 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
   let service: ServiceBody;
   let staffMember: StaffBody;
   let slots: string[];
+  /** 30 min appointments + 10 min buffers need >= 40 min between bookings. */
+  let bookingSlots: string[];
   let guestAppointmentId: string;
   let workerSecret: string;
 
@@ -166,6 +169,19 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
   }
 
   async function processJobs(limit = 1) {
+    // Other e2e suites leave due confirmation jobs behind. Park them outside
+    // the worker window so counters describe only this suite; `makeDue` is the
+    // only helper that puts a job before OLD.
+    await database.db
+      .update(notificationJobs)
+      .set({ scheduledAt: FAR_FUTURE })
+      .where(
+        and(
+          eq(notificationJobs.status, 'pending'),
+          gt(notificationJobs.scheduledAt, OLD),
+        ),
+      );
+
     return app.inject({
       method: 'POST',
       url: '/v1/notifications/process',
@@ -295,7 +311,10 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
     slots = availability
       .json<AvailabilityBody>()
       .slots.map((slot) => slot.startsAt);
-    expect(slots.length).toBeGreaterThanOrEqual(5);
+    // Candidate slots are 15 min apart; every third one clears the 40 min
+    // duration + buffer footprint of the previous booking.
+    bookingSlots = slots.filter((_, index) => index % 3 === 0);
+    expect(bookingSlots.length).toBeGreaterThanOrEqual(5);
 
     const registeredCustomer = await app.inject({
       method: 'POST',
@@ -353,7 +372,7 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
 
   it('enqueues confirmation and reminders on a guest booking, sending once', async () => {
     const appointment = await bookGuest(
-      slots[0],
+      bookingSlots[0],
       'Ana Guest',
       guestEmail,
       '198.51.100.21',
@@ -404,7 +423,8 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
     const reminders = await messagesTo(guestEmail);
     expect(reminders).toHaveLength(1);
     expect(reminders[0].subject).toContain('mañana');
-    expect(reminders[0].text).toContain('09:00');
+    // Node 22's ICU renders es-AR short time as "9:00 a. m." (no leading zero).
+    expect(reminders[0].text).toMatch(/\b9:00\b/);
 
     await processJobs();
     expect(await messagesTo(guestEmail)).toHaveLength(1);
@@ -457,7 +477,7 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
       payload: {
         businessSlug: slug,
         serviceId: service.id,
-        startsAt: slots[1],
+        startsAt: bookingSlots[1],
       },
     });
     expect(response.statusCode).toBe(201);
@@ -498,7 +518,7 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
 
   it('cancels pending reminders and mails both sides through a signed link', async () => {
     const appointment = await bookGuest(
-      slots[2],
+      bookingSlots[2],
       'Guest Two',
       guest2Email,
       '198.51.100.22',
@@ -544,7 +564,7 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
 
   it('emits a rejection with its reason when the business changes the status', async () => {
     const appointment = await bookGuest(
-      slots[3],
+      bookingSlots[3],
       'Guest Three',
       guest3Email,
       '198.51.100.23',
@@ -574,7 +594,7 @@ describe.skipIf(!runDbTests)('notifications (e2e)', () => {
 
   it('does not enqueue duplicate jobs for the same dedupe key', async () => {
     const appointment = await bookGuest(
-      slots[4],
+      bookingSlots[4],
       'Guest Four',
       `notifications-duplicate-${suffix}@opria.test`,
       '198.51.100.24',

@@ -6,6 +6,9 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['test/**/*.e2e-spec.ts'],
+    // Every suite creates real rows in the same database. Running files in
+    // parallel makes the notification worker pick jobs from unrelated suites.
+    fileParallelism: false,
     // Dev and prod share a remote Neon database; allow for network latency.
     // The availability suite creates two tenants and five staff in beforeAll.
     testTimeout: 30_000,
