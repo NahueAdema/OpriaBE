@@ -46,6 +46,7 @@ import { StaffModule } from './staff/staff.module.js';
               paths: [
                 'req.headers.authorization',
                 'req.headers.cookie',
+                'req.headers["x-notification-secret"]',
                 'res.headers["set-cookie"]',
               ],
               censor: '[redacted]',

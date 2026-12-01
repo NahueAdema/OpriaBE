@@ -100,6 +100,7 @@ problema. No leas `process.env` fuera de ese archivo: inyectá `ConfigService`.
 | `NOTIFICATION_WORKER_SECRET` | `JWT_ACCESS_SECRET` | Secreto compartido del worker (mín. 32) |
 | `ACTION_LINK_TTL_HOURS`  | `168`          | Horas de validez de los enlaces firmados          |
 | `PUBLIC_API_URL`         | según entorno  | Base absoluta de los enlaces (incluye `/v1`)      |
+| `EXPO_PUSH_ACCESS_TOKEN` | vacío          | Token de acceso de Expo Push; recomendado en producción |
 
 ### Neon
 
@@ -110,25 +111,45 @@ statements, que PgBouncer en modo transacción no soporta.
 Para migraciones, `DATABASE_URL_DIRECT` debe apuntar a la conexión **directa**
 (sin `-pooler`). Si no se define, se usa `DATABASE_URL`.
 
-### Notificaciones (F3)
+### Notificaciones (propuesta futura, sin envío activo)
 
-Los eventos de turnos escriben en `app.notification_jobs` dentro de la misma
-transacción que el turno. El workflow `.github/workflows/notifications.yml`
-despierta Render y llama cada 5 minutos a
-`POST /v1/notifications/process` con el header
-`x-notification-secret`. El worker toma un lote con `FOR UPDATE SKIP LOCKED`,
-aplica backoff exponencial y deja cada intento en `app.notification_log`.
+> **Estado actual:** se eliminó `.github/workflows/notifications.yml`. El código
+> se conserva para reactivarlo en el futuro (por ejemplo con n8n u otro
+> orquestador), pero hoy **ningún cron dispara la cola**: no se envían emails ni
+> push automáticamente. La app muestra la actividad leyendo la API directamente.
 
-Configuración en GitHub:
+Los eventos de turnos siguen escribiendo en `app.notification_jobs` dentro de la
+misma transacción que el turno. Si se reactiva, `POST /v1/notifications/process`
+(con el header `x-notification-secret`) drena un lote con
+`FOR UPDATE SKIP LOCKED`, aplica backoff exponencial y registra cada intento en
+`app.notification_log`. Hoy ese endpoint solo puede llamarse manualmente.
 
-- Secret `NOTIFICATION_WORKER_SECRET` (si no existe, usa `JWT_ACCESS_SECRET`).
-- Variable `OPRIA_API_URL`, por defecto `https://opriabe.onrender.com`.
+Cada job tiene `channel`: `email` (default) o `push`. Las plantillas es-AR, los
+enlaces HMAC y el proveedor `ExpoPushProvider`
+(`https://exp.host/--/api/v2/push/send`) quedan listos; los push usan copia
+corta y `data.screen` (`/` clientes, `/staff` equipo) más `appointmentId`
+cuando corresponde.
+
+Los dispositivos se registran con un token de Expo:
+
+- `POST/DELETE /v1/device-tokens`: staff autenticado; el tenant sale del JWT.
+- `POST/DELETE /v1/customer/device-tokens`: cuenta de cliente autenticada; el
+  token es global porque esas cuentas no pertenecen a un tenant.
+
+El payload es `{ token, platform }` con `platform: 'ios' | 'android'`. La clave
+única del token evita duplicados; los jobs push usan
+`dedupeKey: <appointmentId>:<type>:<stamp>:push:<token>` para no colisionar con
+el email del mismo evento.
+
+Las migraciones `0010` y `0011` crean `device_tokens`, el enum
+`notification_channel`, la columna `channel` y dejan `tenant_id` nullable para
+tokens de cliente. Ya están aplicadas en la Neon compartida.
 
 En Render conviene definir `PUBLIC_API_URL` (por ejemplo
-`https://opriabe.onrender.com/v1`) para que los enlaces de los emails apunten a
-la API pública. `NOTIFICATION_SIGNING_SECRET` y `NOTIFICATION_WORKER_SECRET`
-son opcionales: por defecto se derivan del secreto JWT con separación de
-dominio.
+`https://opriabe.onrender.com/v1`) si se reactiva el envío de enlaces.
+`NOTIFICATION_SIGNING_SECRET` y `NOTIFICATION_WORKER_SECRET` son opcionales:
+por defecto se derivan del secreto JWT con separación de dominio. El header
+`x-notification-secret` se redacta en los logs.
 
 ## Scripts
 
@@ -211,6 +232,7 @@ prod comparten la Neon, usalo solo contra una base local aislada.
 | GET    | `/v1/customer/appointments`                | Bearer (cliente)  | Turnos del cliente                                       |
 | POST   | `/v1/customer/appointments`                | Bearer (cliente)  | Reserva con los datos de la cuenta                       |
 | POST   | `/v1/customer/appointments/:id/cancel`     | Bearer (cliente)  | Cancela respetando `cancellationHours`                   |
+| PATCH  | `/v1/customer/appointments/:id/reschedule` | Bearer (cliente)  | Reprograma un turno propio conservando el `id`            |
 | GET    | `/docs`                                    | —                 | Swagger UI                                               |
 | GET    | `/docs/openapi.json`                       | —                 | Documento OpenAPI                                        |
 
@@ -422,8 +444,13 @@ Los clientes finales tienen su propia cuenta, separada del staff: viven en
 - **Reserva con sesión.** `POST /v1/customer/appointments` recibe
   `businessSlug`, `serviceId` y `startsAt`; el nombre, teléfono y email salen de
   la cuenta y el turno se crea `pending` con `customer_id`.
-- **Aislamiento.** El listado y la cancelación siempre filtran por el
-  `customer_id` del token; un turno ajeno responde `404`.
+- **Aislamiento.** El listado, la reprogramación y la cancelación siempre
+  filtran por el `customer_id` del token; un turno ajeno responde `404`.
+- **Reprogramación.** `PATCH /v1/customer/appointments/:id/reschedule` recibe
+  `startsAt` y un `reason` opcional; reutiliza la política de
+  `PATCH /v1/appointments/:id/reschedule`, mantiene el `id` y el profesional y
+  notifica a ambas partes. El listado incluye `serviceId` para poder pedir la
+  disponibilidad del servicio.
 - **Cancelación.** Solo desde `pending`/`confirmed` y solo si el turno está
   fuera de `cancellationHours`; dentro de la ventana responde `409` con el
   mensaje de la política del negocio.
@@ -676,14 +703,14 @@ Los workflows viven en `.github/workflows/`:
 | ------------------------ | ---------------------------------------------------- |
 | `RENDER_DEPLOY_HOOK_URL` | URL del Deploy Hook del Web Service en Render         |
 | `DATABASE_URL_DIRECT`    | Connection string de Neon para `drizzle-kit migrate`  |
-| `NOTIFICATION_WORKER_SECRET` | Secreto del header del cron de notificaciones     |
+| `NOTIFICATION_WORKER_SECRET` | Solo propuesta futura: secreto del worker (ya no hay cron) |
+| `EXPO_PUSH_ACCESS_TOKEN` | Solo propuesta futura: token de Expo Push Service |
 
 ### Variables
 
 | Nombre                  | Default | Uso                                             |
 | ----------------------- | ------- | ----------------------------------------------- |
 | `RENDER_DEPLOY_ENABLED` | `false` | Poner `true` para habilitar el deploy automático |
-| `OPRIA_API_URL`         | `https://opriabe.onrender.com` | Base del worker de notificaciones |
 
 ### Configuración en Render
 
@@ -698,4 +725,8 @@ El Web Service (`https://opriabe.onrender.com/`) usa:
 
 `CORS_ORIGINS` debe incluir el origin del frontend, por ejemplo
 `https://opriadev.netlify.app`. Las migraciones no las corre Render solas: las
-aplica el workflow antes del hook, o `npm run db:migrate` manualmente.
+aplica `deploy.yml` antes del hook, o `npm run db:migrate` manualmente. Ojo:
+`deploy.yml` está condicionado a `RENDER_DEPLOY_ENABLED=true`; si la variable
+sigue en `false`, los runs aparecen como *skipped* y nada migra. Para no
+depender de GitHub, también podés agregar `npm run db:migrate` al Build Command
+de Render (con `DATABASE_URL_DIRECT` en las variables del servicio).

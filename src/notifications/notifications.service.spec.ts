@@ -4,6 +4,7 @@ import { DatabaseService } from '../database/database.service.js';
 import { notificationJobs } from '../database/schema/index.js';
 import type { NotificationJob } from '../database/schema/index.js';
 import type { EmailProvider } from './email.provider.js';
+import type { PushProvider } from './push.provider.js';
 import { NotificationsService } from './notifications.service.js';
 
 function makeJob(overrides: Partial<NotificationJob> = {}): NotificationJob {
@@ -14,6 +15,7 @@ function makeJob(overrides: Partial<NotificationJob> = {}): NotificationJob {
     tenantId: 'tenant-1',
     appointmentId: 'appointment-1',
     type: 'appointment_confirmation',
+    channel: 'email',
     recipient: 'cliente@example.com',
     payload: { customerName: 'Ana', startsAt: now.toISOString() },
     scheduledAt: now,
@@ -72,15 +74,18 @@ function createHarness(jobs: NotificationJob[], send = vi.fn()) {
     },
   } as unknown as DatabaseService;
   const email = { send } as unknown as EmailProvider;
+  const pushSend = vi.fn();
+  const push = { send: pushSend } as unknown as PushProvider;
   const logger = { log: vi.fn(), debug: vi.fn() } as unknown as PinoLogger;
 
   return {
-    service: new NotificationsService(database, email, logger),
+    service: new NotificationsService(database, email, push, logger),
     insert,
     insertReturning,
     findFirst,
     set,
     send,
+    pushSend,
     tx,
     logValues,
     deleteWhere,
@@ -140,6 +145,26 @@ describe('NotificationsService', () => {
     expect(harness.logValues).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: 'sent', attempt: 1 }),
     );
+  });
+
+  it('sends push jobs through the push provider with deep link data', async () => {
+    const job = makeJob({
+      channel: 'push',
+      payload: { appointmentId: 'appointment-1', deepLink: '/staff' },
+    });
+    const harness = createHarness([job]);
+    harness.pushSend.mockResolvedValue(undefined);
+
+    const result = await harness.service.processBatch(5);
+
+    expect(result).toEqual({ processed: 1, failed: 0 });
+    expect(harness.pushSend).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: job.recipient,
+        data: expect.objectContaining({ screen: '/staff' }),
+      }),
+    );
+    expect(harness.send).not.toHaveBeenCalled();
   });
 
   it('retries a failed send with backoff and records the reason', async () => {

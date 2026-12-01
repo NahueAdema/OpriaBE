@@ -1,0 +1,1 @@
+ALTER TABLE "app"."device_tokens" ALTER COLUMN "tenant_id" DROP NOT NULL;

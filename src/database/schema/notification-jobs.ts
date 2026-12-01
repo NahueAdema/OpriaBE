@@ -19,6 +19,11 @@ export const notificationJobStatus = appSchema.enum('notification_job_status', [
   'failed',
 ]);
 
+export const notificationChannel = appSchema.enum('notification_channel', [
+  'email',
+  'push',
+]);
+
 /** What the worker needs to render and send a message, without extra lookups. */
 export interface NotificationPayload {
   appointmentId?: string;
@@ -31,6 +36,10 @@ export interface NotificationPayload {
   startsAt?: string;
   /** Signed, short-lived link rendered into the email body. */
   actionUrl?: string;
+  /** Where a push notification should take the user inside the mobile app. */
+  deepLink?: string;
+  /** Which side of the appointment a business email/push targets. */
+  audience?: 'customer' | 'staff';
   [key: string]: unknown;
 }
 
@@ -51,6 +60,7 @@ export const notificationJobs = appSchema.table(
     }),
     /** e.g. appointment_confirmation, appointment_reminder_24h. */
     type: varchar('type', { length: 80 }).notNull(),
+    channel: notificationChannel('channel').notNull().default('email'),
     recipient: varchar('recipient', { length: 254 }).notNull(),
     payload: jsonb('payload').$type<NotificationPayload>().notNull(),
     scheduledAt: timestamp('scheduled_at', { withTimezone: true })

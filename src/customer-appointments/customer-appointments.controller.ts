@@ -3,6 +3,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -30,6 +31,8 @@ import {
   type CustomerAppointmentList,
   customerAppointmentListSchema,
   customerAppointmentSchema,
+  type CustomerRescheduleInput,
+  customerRescheduleSchema,
   type ListCustomerAppointmentsQuery,
   listCustomerAppointmentsQuerySchema,
 } from './customer-appointments.schemas.js';
@@ -38,7 +41,9 @@ import { CustomerAppointmentsService } from './customer-appointments.service.js'
 const appointmentOpenApi = toOpenApiSchema(
   customerAppointmentSchema,
 ) as SchemaObject;
-const listOpenApi = toOpenApiSchema(customerAppointmentListSchema) as SchemaObject;
+const listOpenApi = toOpenApiSchema(
+  customerAppointmentListSchema,
+) as SchemaObject;
 
 /**
  * Customer-facing appointment API. `@Public()` disables the staff guard; the
@@ -75,9 +80,27 @@ export class CustomerAppointmentsController {
   @ApiCreatedResponse({ schema: appointmentOpenApi })
   create(
     @CurrentCustomer() customer: AuthenticatedCustomer,
-    @ZodBody(createCustomerAppointmentSchema) body: CreateCustomerAppointmentInput,
+    @ZodBody(createCustomerAppointmentSchema)
+    body: CreateCustomerAppointmentInput,
   ): Promise<CustomerAppointment> {
     return this.appointments.create(customer.id, body);
+  }
+
+  @Patch(':id/reschedule')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({
+    summary: 'Move one of your appointments to another time',
+    description:
+      'Reuses the business reschedule policy: keeps the appointment id and professional, respects cancellationHours and notifies both parties.',
+  })
+  @ApiOkResponse({ schema: appointmentOpenApi })
+  reschedule(
+    @CurrentCustomer() customer: AuthenticatedCustomer,
+    @ZodParam(customerAppointmentIdParamsSchema)
+    params: CustomerAppointmentIdParams,
+    @ZodBody(customerRescheduleSchema) body: CustomerRescheduleInput,
+  ): Promise<CustomerAppointment> {
+    return this.appointments.reschedule(customer.id, params.id, body);
   }
 
   @Post(':id/cancel')

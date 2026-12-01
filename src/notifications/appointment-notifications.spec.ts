@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   Appointment,
+  DeviceToken,
   NotificationPayload,
   Tenant,
 } from '../database/schema/index.js';
+import type { DeviceTokensService } from './device-tokens.service.js';
 import {
   AppointmentNotificationsService,
   reminderAt,
@@ -46,13 +48,19 @@ function harness() {
   const actionUrl = vi.fn().mockReturnValue('https://api.test/cancel');
   const outbox = { enqueue, cancelPendingForAppointment: cancel };
   const links = { actionUrl };
+  const listForCustomer = vi.fn().mockResolvedValue([]);
+  const listForStaff = vi.fn().mockResolvedValue([]);
+  const tokens = { listForCustomer, listForStaff };
 
   return {
     enqueue,
     cancel,
+    listForCustomer,
+    listForStaff,
     service: new AppointmentNotificationsService(
       outbox as unknown as NotificationsService,
       links as unknown as SignedLinksService,
+      tokens as unknown as DeviceTokensService,
     ),
     inputs: () =>
       enqueue.mock.calls.map((call) => call[0] as EnqueueNotificationInput),
@@ -155,5 +163,104 @@ describe('AppointmentNotificationsService', () => {
     expect(h.inputs().map((job) => job.type)).toEqual([
       'appointment_confirmed',
     ]);
+  });
+
+  it('enqueues a push per registered device without duplicating the email job', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-20T10:00:00.000Z'));
+    const h = harness();
+    const token = {
+      token: 'ExpoPushToken[customer-device]',
+    } as DeviceToken;
+    h.listForCustomer.mockResolvedValue([token]);
+    h.listForStaff.mockResolvedValue([]);
+
+    await h.service.created(appointment({ customerId: 'customer-1' }), tenant);
+
+    const pushes = h.inputs().filter((job) => job.channel === 'push');
+    expect(pushes).toHaveLength(3);
+    expect(pushes.map((job) => job.type)).toEqual([
+      'appointment_confirmation',
+      'appointment_reminder_24h',
+      'appointment_reminder_2h',
+    ]);
+    expect(pushes[0]).toMatchObject({
+      recipient: token.token,
+      payload: { audience: 'customer', deepLink: '/' },
+    });
+    expect(pushes[0].dedupeKey).toContain(':push:');
+    expect(h.inputs().filter((job) => job.channel !== 'push')).toHaveLength(3);
+  });
+
+  it('notifies the team when a guest booking has no email', async () => {
+    const h = harness();
+    h.listForStaff.mockResolvedValue([
+      { token: 'ExpoPushToken[staff-device]' } as DeviceToken,
+    ]);
+
+    await h.service.created(appointment({ customerEmail: null }), tenant);
+
+    expect(h.inputs().map((job) => job.type)).toEqual([
+      'appointment_confirmation',
+    ]);
+    expect(h.inputs()[0]).toMatchObject({
+      channel: 'push',
+      recipient: 'ExpoPushToken[staff-device]',
+      payload: { audience: 'staff', deepLink: '/staff' },
+    });
+    expect(h.listForCustomer).not.toHaveBeenCalled();
+  });
+
+  it('sends business notifications to staff devices with the agenda deep link', async () => {
+    const h = harness();
+    h.listForStaff.mockResolvedValueOnce([
+      { token: 'ExpoPushToken[staff-device]' } as DeviceToken,
+    ]);
+
+    await h.service.statusChanged(
+      appointment({ status: 'cancelled' }),
+      tenant,
+      'cancelled',
+      null,
+    );
+
+    const pushes = h.inputs().filter((job) => job.channel === 'push');
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0]).toMatchObject({
+      type: 'appointment_cancelled_business',
+      recipient: 'ExpoPushToken[staff-device]',
+      payload: { audience: 'staff', deepLink: '/staff' },
+    });
+    expect(h.listForCustomer).toHaveBeenCalledWith(
+      tenant.id,
+      appointment().customerId ?? null,
+      undefined,
+    );
+  });
+
+  it('pushes staff business events even without a tenant contact email', async () => {
+    const h = harness();
+    h.listForStaff.mockResolvedValue([
+      { token: 'ExpoPushToken[staff-device]' } as DeviceToken,
+    ]);
+    const tenantWithoutEmail = {
+      ...tenant,
+      contactEmail: null,
+    } as unknown as Tenant;
+
+    await h.service.statusChanged(
+      appointment({ status: 'cancelled' }),
+      tenantWithoutEmail,
+      'cancelled',
+      null,
+    );
+
+    expect(h.inputs().filter((job) => job.channel === 'push')).toMatchObject([
+      {
+        type: 'appointment_cancelled_business',
+        payload: { audience: 'staff', deepLink: '/staff' },
+      },
+    ]);
+    expect(h.inputs().filter((job) => job.channel !== 'push')).toHaveLength(1);
   });
 });

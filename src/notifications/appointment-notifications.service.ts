@@ -1,3 +1,8 @@
+/**
+ * Propuesta de notificaciones futura: disparadores conservados para reactivar
+ * con otro orquestador (por ejemplo n8n). Los jobs quedan en la cola, pero
+ * nadie los procesa sin un cron manual.
+ */
 import { Inject, Injectable } from '@nestjs/common';
 import {
   addDaysToDateKey,
@@ -10,6 +15,7 @@ import type {
   NotificationPayload,
   Tenant,
 } from '../database/schema/index.js';
+import { DeviceTokensService } from './device-tokens.service.js';
 import type { NotificationTx } from './notifications.service.js';
 import { NotificationsService } from './notifications.service.js';
 import { SIGNED_LINKS, SignedLinksService } from './signed-links.js';
@@ -95,6 +101,7 @@ export class AppointmentNotificationsService {
   constructor(
     private readonly outbox: NotificationsService,
     @Inject(SIGNED_LINKS) private readonly links: SignedLinksService,
+    private readonly tokens: DeviceTokensService,
   ) {}
 
   /**
@@ -109,12 +116,27 @@ export class AppointmentNotificationsService {
     skipRequest = false,
   ): Promise<void> {
     const recipient = appointment.customerEmail?.toLowerCase();
+    const payload = this.payload(appointment, tenant);
+    const stamp = appointment.createdAt.toISOString();
 
     if (!recipient) {
+      // A guest booking can omit email: there is no customer to notify, but the
+      // team still needs to see the new request on their devices.
+      if (!skipRequest) {
+        await this.enqueuePush(
+          appointment,
+          tenant,
+          'appointment_confirmation',
+          payload,
+          stamp,
+          'staff',
+          tx,
+        );
+      }
+
       return;
     }
 
-    const payload = this.payload(appointment, tenant);
     payload.actionUrl = this.actionUrl(
       appointment,
       tenant,
@@ -130,8 +152,26 @@ export class AppointmentNotificationsService {
           type: 'appointment_confirmation',
           recipient,
           payload,
-          dedupeKey: `${appointment.id}:appointment_confirmation:${appointment.createdAt.toISOString()}`,
+          dedupeKey: `${appointment.id}:appointment_confirmation:${stamp}`,
         },
+        tx,
+      );
+      await this.enqueuePush(
+        appointment,
+        tenant,
+        'appointment_confirmation',
+        payload,
+        stamp,
+        'customer',
+        tx,
+      );
+      await this.enqueuePush(
+        appointment,
+        tenant,
+        'appointment_confirmation',
+        payload,
+        stamp,
+        'staff',
         tx,
       );
     }
@@ -179,18 +219,17 @@ export class AppointmentNotificationsService {
       await this.scheduleReminders(appointment, tenant, recipient, payload, tx);
     }
 
-    // RF-NOT-03: the business also hears about the new time.
-    if (tenant.contactEmail) {
-      await this.enqueueStatus(
-        appointment,
-        tenant,
-        'appointment_rescheduled_business',
-        tenant.contactEmail.toLowerCase(),
-        payload,
-        stamp,
-        tx,
-      );
-    }
+    // RF-NOT-03: the business also hears about the new time. Devices still get
+    // a push when the tenant has no contact email configured.
+    await this.enqueueStatus(
+      appointment,
+      tenant,
+      'appointment_rescheduled_business',
+      tenant.contactEmail?.toLowerCase() ?? null,
+      payload,
+      stamp,
+      tx,
+    );
   }
 
   /** Called after a status transition (panel, customer or signed link). */
@@ -256,13 +295,14 @@ export class AppointmentNotificationsService {
       );
     }
 
-    // RF-NOT-03: both sides hear about a cancellation.
-    if (status === 'cancelled' && tenant.contactEmail) {
+    // RF-NOT-03: both sides hear about a cancellation. Devices still get a
+    // push when the tenant has no contact email configured.
+    if (status === 'cancelled') {
       await this.enqueueStatus(
         appointment,
         tenant,
         'appointment_cancelled_business',
-        tenant.contactEmail.toLowerCase(),
+        tenant.contactEmail?.toLowerCase() ?? null,
         payload,
         stamp,
         tx,
@@ -310,6 +350,16 @@ export class AppointmentNotificationsService {
         },
         tx,
       );
+      await this.enqueuePush(
+        appointment,
+        tenant,
+        type,
+        payload,
+        scheduledAt.toISOString(),
+        'customer',
+        tx,
+        scheduledAt,
+      );
     }
   }
 
@@ -317,22 +367,78 @@ export class AppointmentNotificationsService {
     appointment: Appointment,
     tenant: Tenant,
     type: string,
-    recipient: string,
+    recipient: string | null,
     payload: NotificationPayload,
     stamp: string,
     tx?: NotificationTx,
   ): Promise<void> {
-    await this.outbox.enqueue(
-      {
-        tenantId: tenant.id,
-        appointmentId: appointment.id,
-        type,
-        recipient,
-        payload,
-        dedupeKey: `${appointment.id}:${type}:${stamp}`,
-      },
+    if (recipient) {
+      await this.outbox.enqueue(
+        {
+          tenantId: tenant.id,
+          appointmentId: appointment.id,
+          type,
+          recipient,
+          payload,
+          dedupeKey: `${appointment.id}:${type}:${stamp}`,
+        },
+        tx,
+      );
+    }
+
+    await this.enqueuePush(
+      appointment,
+      tenant,
+      type,
+      payload,
+      stamp,
+      type.endsWith('_business') ? 'staff' : 'customer',
       tx,
     );
+  }
+
+  /**
+   * One push job per registered device. The `:push:` segment keeps these rows
+   * independent from the email row with the same event and timestamp.
+   */
+  private async enqueuePush(
+    appointment: Appointment,
+    tenant: Tenant,
+    type: string,
+    payload: NotificationPayload,
+    stamp: string,
+    audience: 'customer' | 'staff',
+    tx?: NotificationTx,
+    scheduledAt?: Date,
+  ): Promise<void> {
+    const tokens =
+      audience === 'staff'
+        ? await this.tokens.listForStaff(tenant.id, tx)
+        : await this.tokens.listForCustomer(
+            tenant.id,
+            appointment.customerId ?? null,
+            tx,
+          );
+
+    for (const token of tokens) {
+      await this.outbox.enqueue(
+        {
+          tenantId: tenant.id,
+          appointmentId: appointment.id,
+          type,
+          channel: 'push',
+          recipient: token.token,
+          payload: {
+            ...payload,
+            audience,
+            deepLink: audience === 'staff' ? '/staff' : '/',
+          },
+          ...(scheduledAt ? { scheduledAt } : {}),
+          dedupeKey: `${appointment.id}:${type}:${stamp}:push:${token.token}`,
+        },
+        tx,
+      );
+    }
   }
 
   private actionUrl(

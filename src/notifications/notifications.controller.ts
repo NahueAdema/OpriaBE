@@ -1,3 +1,8 @@
+/**
+ * Propuesta de notificaciones futura: endpoint del worker conservado para
+ * reactivarlo con otro orquestador (por ejemplo n8n). Sin cron, se puede
+ * llamar manualmente para drenar la cola.
+ */
 import {
   Controller,
   HttpCode,
@@ -48,7 +53,7 @@ export class NotificationsController {
   @ApiOperation({
     summary: 'Process due notification jobs',
     description:
-      'Claims a batch with `FOR UPDATE SKIP LOCKED` and sends it through the configured email provider. Intended for the scheduled GitHub Actions workflow.',
+      'Claims a batch with `FOR UPDATE SKIP LOCKED` and sends each job through its channel (email or Expo push). Intended for the scheduled GitHub Actions workflow.',
   })
   @ApiOkResponse({ schema: responseOpenApi })
   process(

@@ -1,3 +1,7 @@
+/**
+ * Propuesta de notificaciones futura: outbox conservado para reactivar con
+ * otro orquestador (por ejemplo n8n). Hoy no se drena automáticamente.
+ */
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, lt, lte, or } from 'drizzle-orm';
 import { Logger as PinoLogger } from 'nestjs-pino';
@@ -14,7 +18,8 @@ import {
   type NotificationPayload,
 } from '../database/schema/index.js';
 import { EMAIL_PROVIDER, type EmailProvider } from './email.provider.js';
-import { renderNotification } from './templates.js';
+import { PUSH_PROVIDER, type PushProvider } from './push.provider.js';
+import { renderNotification, renderPush } from './templates.js';
 
 /** Both the root database and a Drizzle transaction satisfy this surface. */
 export type NotificationTx = Parameters<
@@ -32,6 +37,8 @@ export interface EnqueueNotificationInput {
   /** Set for appointment emails so reminders can be cancelled in one query. */
   appointmentId?: string;
   type: string;
+  /** Email by default; push jobs store an Expo token as the recipient. */
+  channel?: 'email' | 'push';
   recipient: string;
   payload: NotificationPayload;
   scheduledAt?: Date;
@@ -49,6 +56,7 @@ export class NotificationsService {
   constructor(
     private readonly database: DatabaseService,
     @Inject(EMAIL_PROVIDER) private readonly email: EmailProvider,
+    @Inject(PUSH_PROVIDER) private readonly push: PushProvider,
     private readonly logger: PinoLogger,
   ) {}
 
@@ -161,7 +169,12 @@ export class NotificationsService {
       const attempt = job.attempts + 1;
 
       try {
-        await this.email.send(renderNotification(job));
+        if (job.channel === 'push') {
+          await this.push.send(renderPush(job));
+        } else {
+          await this.email.send(renderNotification(job));
+        }
+
         await this.record(job, attempt, 'sent', now);
         processed += 1;
       } catch (error) {

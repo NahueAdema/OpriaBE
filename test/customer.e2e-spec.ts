@@ -75,6 +75,7 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
   let targetDate: string;
   let firstSlot: string;
   let secondSlot: string;
+  let thirdSlot: string;
 
   function headers(token: string): Record<string, string> {
     return { authorization: `Bearer ${token}` };
@@ -214,6 +215,7 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     expect(availability.slots.length).toBeGreaterThan(1);
     firstSlot = availability.slots[0].startsAt;
     secondSlot = availability.slots[1].startsAt;
+    thirdSlot = availability.slots[2].startsAt;
 
     customer = await registerCustomer(customerEmail, 'Cliente Uno');
     otherCustomer = await registerCustomer(otherCustomerEmail, 'Cliente Dos');
@@ -224,7 +226,9 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
       return;
     }
 
-    await database.db.delete(customers).where(eq(customers.email, customerEmail));
+    await database.db
+      .delete(customers)
+      .where(eq(customers.email, customerEmail));
     await database.db
       .delete(customers)
       .where(eq(customers.email, otherCustomerEmail));
@@ -252,9 +256,7 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
       payload: { email: customerEmail, password },
     });
     expect(login.statusCode).toBe(200);
-    expect(
-      login.json<CustomerAuthResult>().customer.email,
-    ).toBe(customerEmail);
+    expect(login.json<CustomerAuthResult>().customer.email).toBe(customerEmail);
 
     const wrongPassword = await app.inject({
       method: 'POST',
@@ -347,11 +349,10 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     });
     expect(byCity.statusCode).toBe(200);
     expect(
-      byCity.json<{ items: Array<{ slug: string; city: string | null }> }>().items,
+      byCity.json<{ items: Array<{ slug: string; city: string | null }> }>()
+        .items,
     ).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ slug, city }),
-      ]),
+      expect.arrayContaining([expect.objectContaining({ slug, city })]),
     );
 
     const byService = await app.inject({
@@ -360,9 +361,9 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     });
     expect(byService.statusCode).toBe(200);
     expect(
-      byService.json<{ items: Array<{ slug: string }> }>().items.map(
-        (item) => item.slug,
-      ),
+      byService
+        .json<{ items: Array<{ slug: string }> }>()
+        .items.map((item) => item.slug),
     ).toContain(slug);
 
     const wrongCity = await app.inject({
@@ -371,9 +372,9 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     });
     expect(wrongCity.statusCode).toBe(200);
     expect(
-      wrongCity.json<{ items: Array<{ slug: string }> }>().items.map(
-        (item) => item.slug,
-      ),
+      wrongCity
+        .json<{ items: Array<{ slug: string }> }>()
+        .items.map((item) => item.slug),
     ).not.toContain(slug);
   });
 
@@ -407,6 +408,32 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
       headers: headers(otherCustomer.accessToken),
     });
     expect(foreignCancel.statusCode).toBe(404);
+  });
+
+  it('reschedules an owned appointment without changing its id', async () => {
+    const mine = await app.inject({
+      method: 'GET',
+      url: '/v1/customer/appointments',
+      headers: headers(customer.accessToken),
+    });
+    const appointment = mine.json<CustomerAppointmentListBody>().items[0];
+
+    const rescheduled = await app.inject({
+      method: 'PATCH',
+      url: `/v1/customer/appointments/${appointment.id}/reschedule`,
+      headers: headers(customer.accessToken),
+      payload: { startsAt: thirdSlot, reason: 'Cambio de horario' },
+    });
+    expect(rescheduled.statusCode).toBe(200);
+    expect(rescheduled.json<CustomerAppointmentBody>()).toMatchObject({
+      id: appointment.id,
+      startsAt: thirdSlot,
+    });
+
+    const availability = await getAvailability();
+    const slots = availability.slots.map((slot) => slot.startsAt);
+    expect(slots).toContain(firstSlot);
+    expect(slots).not.toContain(thirdSlot);
   });
 
   it('cancels outside the configured window and frees the slot', async () => {

@@ -18,6 +18,7 @@ import type {
   CreateCustomerAppointmentInput,
   CustomerAppointment,
   CustomerAppointmentList,
+  CustomerRescheduleInput,
   ListCustomerAppointmentsQuery,
 } from './customer-appointments.schemas.js';
 
@@ -99,25 +100,30 @@ export class CustomerAppointmentsService {
     return toResponse(appointment, tenant, new Date());
   }
 
+  /**
+   * Reuses the panel reschedule flow so the customer keeps the same id,
+   * professional and notification lifecycle. Ownership is checked before the
+   * business policy is applied.
+   */
+  async reschedule(
+    customerId: string,
+    appointmentId: string,
+    input: CustomerRescheduleInput,
+  ): Promise<CustomerAppointment> {
+    const row = await this.findOwnedAppointment(customerId, appointmentId);
+
+    await this.appointments.reschedule(row.tenant.id, appointmentId, input);
+
+    const updated = await this.findOwnedAppointment(customerId, appointmentId);
+
+    return toResponse(updated.appointment, updated.tenant, new Date());
+  }
+
   async cancel(
     customerId: string,
     appointmentId: string,
   ): Promise<CustomerAppointment> {
-    const row = await this.database.db
-      .select({ appointment: appointments, tenant: tenants })
-      .from(appointments)
-      .innerJoin(tenants, eq(appointments.tenantId, tenants.id))
-      .where(
-        and(
-          eq(appointments.id, appointmentId),
-          eq(appointments.customerId, customerId),
-        ),
-      )
-      .then((rows) => rows[0]);
-
-    if (!row) {
-      throw new NotFoundException('Appointment not found');
-    }
+    const row = await this.findOwnedAppointment(customerId, appointmentId);
 
     if (
       !CANCELLABLE_STATUSES.includes(
@@ -179,6 +185,29 @@ export class CustomerAppointmentsService {
 
     return toResponse(updated, row.tenant, now);
   }
+
+  private async findOwnedAppointment(
+    customerId: string,
+    appointmentId: string,
+  ): Promise<{ appointment: Appointment; tenant: Tenant }> {
+    const row = await this.database.db
+      .select({ appointment: appointments, tenant: tenants })
+      .from(appointments)
+      .innerJoin(tenants, eq(appointments.tenantId, tenants.id))
+      .where(
+        and(
+          eq(appointments.id, appointmentId),
+          eq(appointments.customerId, customerId),
+        ),
+      )
+      .then((rows) => rows[0]);
+
+    if (!row) {
+      throw new NotFoundException('Appointment not found');
+    }
+
+    return row;
+  }
 }
 
 function toResponse(
@@ -193,6 +222,7 @@ function toResponse(
   return {
     id: appointment.id,
     status: appointment.status,
+    serviceId: appointment.serviceId,
     startsAt: appointment.startsAt.toISOString(),
     endsAt: appointment.endsAt.toISOString(),
     serviceName: appointment.serviceName,

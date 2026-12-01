@@ -71,6 +71,20 @@
       "when": 1795745473769,
       "tag": "0009_crazy_sally_floyd",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795761375638,
+      "tag": "0010_last_bastion",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1795761612473,
+      "tag": "0011_aspiring_kinsey_walden",
+      "breakpoints": true
     }
   ]
 }

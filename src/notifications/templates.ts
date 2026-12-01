@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { NotificationJob } from '../database/schema/index.js';
 import type { NotificationMessage } from './email.provider.js';
+import type { PushMessage } from './push.provider.js';
 
 export const notificationTypes = [
   'appointment_confirmation',
@@ -149,5 +150,31 @@ export function renderNotification(job: NotificationJob): NotificationMessage {
     to: job.recipient,
     subject: subjectFor(job.type),
     text: body(job),
+  };
+}
+
+/** Short copy for Expo Push Service; `data.screen` is handled by the mobile app. */
+export function renderPush(job: NotificationJob): PushMessage {
+  const { payload } = job;
+  const when = formatWhen(job);
+  const details = [payload.serviceName, when].filter(Boolean).join(' · ');
+  const intro =
+    payload.audience === 'staff'
+      ? `Turno de ${payload.customerName ?? 'un cliente'} en ${payload.businessName ?? 'Opria'}`
+      : (body(job).split('\n\n')[1] ?? subjectFor(job.type));
+  const data: Record<string, string> = {
+    type: job.type,
+    screen: payload.deepLink ?? '/',
+  };
+
+  if (payload.appointmentId) {
+    data.appointmentId = payload.appointmentId;
+  }
+
+  return {
+    to: job.recipient,
+    title: subjectFor(job.type),
+    body: [intro, details].filter(Boolean).join('\n'),
+    data,
   };
 }

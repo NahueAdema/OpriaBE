@@ -3,6 +3,7 @@ export * from './appointment-requests.js';
 export * from './customer-profiles.js';
 export * from './customer-refresh-tokens.js';
 export * from './customers.js';
+export * from './device-tokens.js';
 export * from './memberships.js';
 export * from './notification-jobs.js';
 export * from './notification-log.js';

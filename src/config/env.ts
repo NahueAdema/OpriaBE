@@ -64,6 +64,8 @@ export const envSchema = z.object({
   ACTION_LINK_TTL_HOURS: z.coerce.number().int().positive().default(168),
   /** Absolute base URL used to build one-click links in emails. */
   PUBLIC_API_URL: z.url().optional(),
+  /** Optional Expo access token; recommended for production push delivery. */
+  EXPO_PUSH_ACCESS_TOKEN: z.string().min(1).optional(),
 });
 
 export type Env = z.infer<typeof envSchema>;

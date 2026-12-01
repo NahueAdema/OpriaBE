@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NotificationJob } from '../database/schema/index.js';
-import { renderNotification, subjectFor } from './templates.js';
+import { renderNotification, renderPush, subjectFor } from './templates.js';
 
 function job(overrides: Partial<NotificationJob> = {}): NotificationJob {
   const now = new Date('2026-11-26T12:00:00.000Z');
@@ -10,6 +10,7 @@ function job(overrides: Partial<NotificationJob> = {}): NotificationJob {
     tenantId: 'tenant-1',
     appointmentId: 'appointment-1',
     type: 'appointment_confirmation',
+    channel: 'email',
     recipient: 'ana@example.com',
     payload: {
       customerName: 'Ana',
@@ -79,5 +80,28 @@ describe('es-AR notification templates', () => {
     );
     expect(business.subject).toBe('Cancelación de turno');
     expect(business.text).not.toContain('/abc/cancel');
+  });
+
+  it('renders a short push with the deep link and appointment id', () => {
+    const message = renderPush(
+      job({
+        channel: 'push',
+        recipient: 'ExpoPushToken[device]',
+        payload: {
+          appointmentId: 'appointment-1',
+          deepLink: '/staff',
+          audience: 'staff',
+        },
+      }),
+    );
+
+    expect(message.to).toBe('ExpoPushToken[device]');
+    expect(message.title).toBe('Recibimos tu solicitud de turno');
+    expect(message.body).toContain('Turno de');
+    expect(message.data).toEqual({
+      type: 'appointment_confirmation',
+      screen: '/staff',
+      appointmentId: 'appointment-1',
+    });
   });
 });

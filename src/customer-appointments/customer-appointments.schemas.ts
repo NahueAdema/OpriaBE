@@ -9,6 +9,8 @@ const timeSchema = z.iso.datetime({ offset: true });
 export const customerAppointmentSchema = z.object({
   id: z.uuid(),
   status: z.enum(appointmentStatus.enumValues),
+  /** Needed to request availability when the customer reschedules. */
+  serviceId: z.uuid(),
   startsAt: timeSchema,
   endsAt: timeSchema,
   serviceName: z.string(),
@@ -42,6 +44,11 @@ export const listCustomerAppointmentsQuerySchema = z.object({
 
 export const customerAppointmentIdParamsSchema = z.object({ id: z.uuid() });
 
+export const customerRescheduleSchema = z.object({
+  startsAt: timeSchema.describe('New ISO 8601 instant with offset or Z'),
+  reason: z.string().trim().max(500).optional(),
+});
+
 export const createCustomerAppointmentSchema = z.object({
   businessSlug: z.string().trim().min(1).max(63),
   serviceId: z.uuid(),
@@ -59,6 +66,7 @@ export type ListCustomerAppointmentsQuery = z.infer<
 export type CustomerAppointmentIdParams = z.infer<
   typeof customerAppointmentIdParamsSchema
 >;
+export type CustomerRescheduleInput = z.infer<typeof customerRescheduleSchema>;
 export type CreateCustomerAppointmentInput = z.infer<
   typeof createCustomerAppointmentSchema
 >;
