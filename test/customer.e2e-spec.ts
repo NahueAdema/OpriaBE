@@ -75,7 +75,6 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
   let targetDate: string;
   let firstSlot: string;
   let secondSlot: string;
-  let thirdSlot: string;
 
   function headers(token: string): Record<string, string> {
     return { authorization: `Bearer ${token}` };
@@ -215,7 +214,6 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     expect(availability.slots.length).toBeGreaterThan(1);
     firstSlot = availability.slots[0].startsAt;
     secondSlot = availability.slots[1].startsAt;
-    thirdSlot = availability.slots[2].startsAt;
 
     customer = await registerCustomer(customerEmail, 'Cliente Uno');
     otherCustomer = await registerCustomer(otherCustomerEmail, 'Cliente Dos');
@@ -418,22 +416,31 @@ describe.skipIf(!runDbTests)('customer accounts (e2e)', () => {
     });
     const appointment = mine.json<CustomerAppointmentListBody>().items[0];
 
+    // The original slot still occupies its buffer, so pick one from the
+    // availability that already accounts for the current appointment.
+    const current = await getAvailability();
+    const target = current.slots.find(
+      (slot) => slot.startsAt !== appointment.startsAt,
+    );
+    expect(target).toBeDefined();
+    const targetSlot = target!.startsAt;
+
     const rescheduled = await app.inject({
       method: 'PATCH',
       url: `/v1/customer/appointments/${appointment.id}/reschedule`,
       headers: headers(customer.accessToken),
-      payload: { startsAt: thirdSlot, reason: 'Cambio de horario' },
+      payload: { startsAt: targetSlot, reason: 'Cambio de horario' },
     });
     expect(rescheduled.statusCode).toBe(200);
     expect(rescheduled.json<CustomerAppointmentBody>()).toMatchObject({
       id: appointment.id,
-      startsAt: thirdSlot,
+      startsAt: targetSlot,
     });
 
     const availability = await getAvailability();
     const slots = availability.slots.map((slot) => slot.startsAt);
-    expect(slots).toContain(firstSlot);
-    expect(slots).not.toContain(thirdSlot);
+    expect(slots).toContain(appointment.startsAt);
+    expect(slots).not.toContain(targetSlot);
   });
 
   it('cancels outside the configured window and frees the slot', async () => {
